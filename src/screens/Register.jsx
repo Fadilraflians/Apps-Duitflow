@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import AuthLayout, { IconField, PasswordField } from '../components/AuthLayout';
 import { Alert, Icon } from '../components/ui';
+import { apiFetch } from '../utils/api';
 
 export default function Register() {
   const [fullName, setFullName] = useState('');
@@ -17,11 +18,9 @@ export default function Register() {
     setLoading(true);
     setError('');
     try {
-      const apiBase = import.meta.env.PROD ? '/api' : (import.meta.env.VITE_API_URL || `http://${window.location.hostname}:5000/api`);
-      const response = await fetch(`${apiBase}/register`, {
+      const response = await apiFetch('/register', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fullName, email, password })
+        body: { fullName, email, password }
       });
       const data = await response.json();
 

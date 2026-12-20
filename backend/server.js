@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import express from 'express';
 import pg from 'pg';
 import cors from 'cors';
@@ -118,6 +119,12 @@ const ensureSchema = () => {
           is_priority BOOLEAN DEFAULT FALSE,
           created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
+        CREATE TABLE IF NOT EXISTS sessions (
+          token_hash CHAR(64) PRIMARY KEY,
+          user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          expires_at TIMESTAMPTZ NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS sessions_user_id ON sessions (user_id);
       `);
       await pool.query(`
         INSERT INTO accounts (user_id, name, account_type, balance, legacy_key)
@@ -149,11 +156,53 @@ app.use(async (_req, res, next) => {
   }
 });
 
+// --- SESSIONS ---
+
+// The browser keeps a random token; the database only stores its hash, so a
+// leaked database cannot be used to sign in.
+const hashToken = (token) => crypto.createHash('sha256').update(token).digest('hex');
+const bearerToken = (req) => /^Bearer (\S+)$/.exec(req.headers.authorization || '')?.[1] || '';
+
+const createSession = async (userId) => {
+  const token = crypto.randomBytes(32).toString('base64url');
+  await pool.query('DELETE FROM sessions WHERE user_id = $1 AND expires_at <= NOW()', [userId]);
+  await pool.query(
+    "INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, NOW() + INTERVAL '90 days')",
+    [hashToken(token), userId]
+  );
+  return token;
+};
+
+// Sets req.userId from the session. Routes must use it and never trust a user
+// ID sent by the client.
+const requireAuth = async (req, res, next) => {
+  try {
+    const token = bearerToken(req);
+    const { rows } = token ? await pool.query(
+      `SELECT user_id, expires_at < NOW() + INTERVAL '60 days' AS renew
+       FROM sessions WHERE token_hash = $1 AND expires_at > NOW()`,
+      [hashToken(token)]
+    ) : { rows: [] };
+    if (!rows.length) return res.status(401).json({ error: 'Sesi berakhir. Silakan masuk lagi.' });
+    if (rows[0].renew) {
+      await pool.query("UPDATE sessions SET expires_at = NOW() + INTERVAL '90 days' WHERE token_hash = $1", [hashToken(token)]);
+    }
+    req.userId = rows[0].user_id;
+    next();
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: 'Gagal memeriksa sesi. Coba lagi.' });
+  }
+};
+
 // --- AUTH ROUTES ---
 
 app.post('/api/register', async (req, res) => {
   try {
-    const { fullName, email, password } = req.body;
+    const { fullName, email, password } = req.body || {};
+    if (![fullName, email, password].every((value) => typeof value === 'string' && value.trim())) {
+      return res.status(400).json({ error: 'Lengkapi semua isian terlebih dahulu.' });
+    }
     const connection = await getConnection();
     
     const [existing] = await connection.execute('SELECT * FROM users WHERE email = ?', [email]);
@@ -197,7 +246,10 @@ app.post('/api/register', async (req, res) => {
 
 app.post('/api/login', async (req, res) => {
   try {
-    const { email, password } = req.body;
+    const { email, password } = req.body || {};
+    if (![email, password].every((value) => typeof value === 'string' && value.trim())) {
+      return res.status(400).json({ error: 'Lengkapi semua isian terlebih dahulu.' });
+    }
     const connection = await getConnection();
     
     const [users] = await connection.execute('SELECT * FROM users WHERE email = ?', [email]);
@@ -222,6 +274,7 @@ app.post('/api/login', async (req, res) => {
 
     await connection.end();
     res.json({
+      token: await createSession(user.id),
       id: user.id,
       full_name: user.full_name,
       email: user.email,
@@ -231,13 +284,27 @@ app.post('/api/login', async (req, res) => {
     });
   } catch (error) {
     console.error(error);
-    res.status(500).json({ error: 'Server error during login', details: String(error) });
+    res.status(500).json({ error: 'Server error during login' });
+  }
+});
+
+// Everything below requires a signed-in user.
+app.use('/api', requireAuth);
+
+app.post('/api/logout', async (req, res) => {
+  try {
+    await pool.query('DELETE FROM sessions WHERE token_hash = $1', [hashToken(bearerToken(req))]);
+    res.json({ success: true });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: 'Database error' });
   }
 });
 
 app.put('/api/users/:id/limit', async (req, res) => {
   try {
-    const userId = req.params.id;
+    const { userId } = req;
+    if (Number(req.params.id) !== userId) return res.status(403).json({ error: 'Akses ditolak.' });
     const { monthly_limit } = req.body;
     
     const connection = await getConnection();
@@ -258,8 +325,7 @@ app.put('/api/users/:id/limit', async (req, res) => {
 
 app.get('/api/wallets', async (req, res) => {
   try {
-    const userId = req.query.user_id;
-    if (!userId) return res.status(400).json({ error: 'User ID is required' });
+    const { userId } = req;
 
     const connection = await getConnection();
     const [rows] = await connection.execute(
@@ -287,8 +353,8 @@ app.get('/api/wallets', async (req, res) => {
 
 app.put('/api/wallets', async (req, res) => {
   try {
-    const { user_id, bca_balance, cash_balance } = req.body;
-    if (!user_id) return res.status(400).json({ error: 'User ID is required' });
+    const user_id = req.userId;
+    const { bca_balance, cash_balance } = req.body;
 
     const safeBca = Math.max(parseFloat(bca_balance || 0), 0);
     const safeCash = Math.max(parseFloat(cash_balance || 0), 0);
@@ -312,11 +378,11 @@ app.put('/api/wallets', async (req, res) => {
 app.post('/api/accounts', async (req, res) => {
   let connection;
   try {
-    const { user_id, name, account_type = 'bank', initial_balance = 0 } = req.body;
+    const user_id = req.userId;
+    const { name, account_type = 'bank', initial_balance = 0 } = req.body;
     const trimmedName = String(name || '').trim();
     const normalizedType = String(account_type || 'bank').trim().toLowerCase();
     const balance = Number(initial_balance || 0);
-    if (!user_id) return res.status(400).json({ error: 'User ID is required' });
     if (!trimmedName) return res.status(400).json({ error: 'Account name is required' });
     if (!['bank', 'cash', 'ewallet'].includes(normalizedType)) {
       return res.status(400).json({ error: 'Account type is invalid' });
@@ -358,8 +424,7 @@ app.post('/api/accounts', async (req, res) => {
 
 app.get('/api/transactions', async (req, res) => {
   try {
-    const userId = req.query.user_id;
-    if (!userId) return res.status(400).json({ error: 'User ID is required' });
+    const { userId } = req;
 
     const connection = await getConnection();
     const [rows] = await connection.execute(
@@ -388,8 +453,8 @@ app.get('/api/transactions', async (req, res) => {
 app.post('/api/transactions', async (req, res) => {
   let connection;
   try {
-    const { user_id, title, time, amount, icon, category, negative, account_type, account_id, request_id } = req.body;
-    if (!user_id) return res.status(400).json({ error: 'User ID is required' });
+    const user_id = req.userId;
+    const { title, time, amount, icon, category, negative, account_type, account_id, request_id } = req.body;
     const parsedAmount = parseFloat(amount || 0);
     if (!parsedAmount || parsedAmount <= 0) {
       return res.status(400).json({ error: 'Amount must be greater than 0' });
@@ -500,8 +565,9 @@ app.post('/api/transactions', async (req, res) => {
 app.post('/api/reset', async (req, res) => {
   let connection;
   try {
-    const { user_id, password } = req.body;
-    if (!user_id || !password) return res.status(400).json({ error: 'Masukkan kata sandi untuk melanjutkan.' });
+    const user_id = req.userId;
+    const { password } = req.body;
+    if (!password) return res.status(400).json({ error: 'Masukkan kata sandi untuk melanjutkan.' });
 
     connection = await getConnection();
     const [users] = await connection.execute('SELECT password FROM users WHERE id = ?', [user_id]);
@@ -529,8 +595,7 @@ app.post('/api/reset', async (req, res) => {
 
 app.get('/api/goals', async (req, res) => {
   try {
-    const userId = req.query.user_id;
-    if (!userId) return res.status(400).json({ error: 'User ID is required' });
+    const { userId } = req;
 
     const connection = await getConnection();
     const [rows] = await connection.execute('SELECT * FROM goals WHERE user_id = ? ORDER BY is_priority DESC, created_at DESC', [userId]);
@@ -552,8 +617,8 @@ app.get('/api/goals', async (req, res) => {
 
 app.post('/api/goals', async (req, res) => {
   try {
-    const { user_id, title, description, target_amount, icon, is_priority } = req.body;
-    if (!user_id) return res.status(400).json({ error: 'User ID is required' });
+    const user_id = req.userId;
+    const { title, description, target_amount, icon, is_priority } = req.body;
 
     const connection = await getConnection();
     
@@ -578,9 +643,9 @@ app.put('/api/goals/:id', async (req, res) => {
   let connection;
   try {
     const goalId = req.params.id;
-    const { add_amount, user_id } = req.body;
+    const user_id = req.userId;
+    const { add_amount } = req.body;
     const parsedAmount = parseFloat(add_amount || 0);
-    if (!user_id) return res.status(400).json({ error: 'User ID is required' });
     if (!parsedAmount || parsedAmount <= 0) {
       return res.status(400).json({ error: 'Amount must be greater than 0' });
     }
@@ -681,6 +746,53 @@ app.put('/api/goals/:id', async (req, res) => {
       }
     }
     res.status(500).json({ error: 'Database error' });
+  }
+});
+
+// Deletes a goal and returns its savings to the user's main account, because
+// adding funds to a goal took that money out of the account balances.
+app.delete('/api/goals/:id', async (req, res) => {
+  let connection;
+  try {
+    const { userId } = req;
+    const goalId = Number(req.params.id);
+    if (!Number.isInteger(goalId)) return res.status(404).json({ error: 'Tujuan tidak ditemukan.' });
+
+    connection = await getConnection();
+    await connection.beginTransaction();
+    const [deleted] = await connection.execute(
+      'DELETE FROM goals WHERE id = ? AND user_id = ? RETURNING saved_amount',
+      [goalId, userId]
+    );
+    if (!deleted.length) {
+      await connection.rollback();
+      return res.status(404).json({ error: 'Tujuan tidak ditemukan.' });
+    }
+
+    const refund = deleted[0].saved_amount;
+    if (Number(refund) > 0) {
+      const [accounts] = await connection.execute(
+        `SELECT id, legacy_key FROM accounts WHERE user_id = ?
+         ORDER BY CASE WHEN legacy_key = 'bca' THEN 0 WHEN legacy_key = 'cash' THEN 1 ELSE 2 END, id
+         LIMIT 1 FOR UPDATE`,
+        [userId]
+      );
+      if (!accounts.length) throw new Error('No account to return goal savings to');
+      await connection.execute('UPDATE accounts SET balance = balance + ? WHERE id = ?', [refund, accounts[0].id]);
+      if (accounts[0].legacy_key === 'bca') {
+        await connection.execute('UPDATE user_wallets SET bca_balance = bca_balance + ? WHERE user_id = ?', [refund, userId]);
+      } else if (accounts[0].legacy_key === 'cash') {
+        await connection.execute('UPDATE user_wallets SET cash_balance = cash_balance + ? WHERE user_id = ?', [refund, userId]);
+      }
+    }
+    await connection.commit();
+    res.json({ success: true, refunded: Number(refund) });
+  } catch (error) {
+    console.error(error);
+    if (connection) await connection.rollback().catch(() => {});
+    res.status(500).json({ error: 'Tujuan gagal dihapus. Tidak ada yang berubah.' });
+  } finally {
+    if (connection) await connection.end();
   }
 });
 

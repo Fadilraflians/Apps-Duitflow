@@ -1,7 +1,8 @@
 import { useContext, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import AppShell from '../components/AppShell';
 import { PasswordField } from '../components/AuthLayout';
+import { InstallApp } from '../components/InstallApp';
 import { Alert, Card, Icon, Modal, QuickAmounts } from '../components/ui';
 import AmountInput, { parseAmount } from '../components/AmountInput';
 import { AuthContext } from '../context/AuthContext';
@@ -36,7 +37,6 @@ function Row({ icon, title, hint, right, to, onClick }) {
 }
 
 export default function Profile() {
-  const navigate = useNavigate();
   const { user, logout, updateUserLimit } = useContext(AuthContext);
   const { accounts, transactions, resetFinance, showBalance, setShowBalance } = useContext(FinanceContext);
   const { theme, toggleTheme } = useTheme();
@@ -51,7 +51,6 @@ export default function Profile() {
   const displayName = user?.full_name?.trim() || user?.fullName?.trim() || user?.name?.trim() || user?.email?.split('@')?.[0] || 'Tamu';
   const monthlyLimit = Number(user?.monthly_limit) || 0;
 
-  const handleLogout = () => { logout(); navigate('/'); };
   const saveLimit = (e) => {
     e.preventDefault();
     if (parseAmount(limitAmt) > 0) { updateUserLimit(parseAmount(limitAmt)); setLimitOpen(false); setLimitAmt(''); }
@@ -73,7 +72,7 @@ export default function Profile() {
   };
 
   return (
-    <AppShell title="Profil" subtitle="Atur akun dan preferensi aplikasi.">
+    <AppShell alwaysShow title="Profil" subtitle="Atur akun dan preferensi aplikasi.">
       <div className="mx-auto max-w-2xl space-y-5">
         <section className="lux-card flex items-center gap-4 p-6 animate-fade-up">
           <span className="relative z-10 flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl bg-[#D6B97B]/15 text-xl font-semibold text-[#D6B97B] ring-1 ring-[#D6B97B]/30">
@@ -101,6 +100,17 @@ export default function Profile() {
           </Card>
         </div>
 
+        <InstallApp>
+          {(install) => (
+            <div>
+              <p className="eyebrow mb-2 px-1">Aplikasi</p>
+              <Card className="overflow-hidden">
+                <Row icon="install_mobile" title="Pasang DuitFlow" hint="Buka langsung dari layar utama" onClick={install} />
+              </Card>
+            </div>
+          )}
+        </InstallApp>
+
         <div>
           <p className="eyebrow mb-2 px-1">Tampilan</p>
           <Card className="divide-y divide-line/70 overflow-hidden">
@@ -126,7 +136,7 @@ export default function Profile() {
         )}
 
         {user && (
-          <button type="button" onClick={handleLogout} className="btn w-full border border-line bg-surface py-3.5 text-neg hover:bg-neg/10">
+          <button type="button" onClick={logout} className="btn w-full border border-line bg-surface py-3.5 text-neg hover:bg-neg/10">
             <Icon name="logout" />Keluar
           </button>
         )}

@@ -1,42 +1,58 @@
-import { createContext, useState } from 'react';
+import { createContext, useCallback, useEffect, useState } from 'react';
+import { apiFetch, loadSession, saveSession } from '../utils/api';
 
 export const AuthContext = createContext();
+
+const EXPIRED_NOTICE = 'Demi keamanan, silakan masuk lagi.';
 
 export const AuthProvider = ({ children }) => {
   // Read the saved session synchronously so the first render already knows
   // whether someone is signed in (avoids a flash of the landing page).
+  // Sessions saved before tokens existed must sign in again.
   const [user, setUser] = useState(() => {
-    try {
-      const storedUser = localStorage.getItem('duitflow_user');
-      return storedUser ? JSON.parse(storedUser) : null;
-    } catch {
-      return null;
-    }
+    const stored = loadSession();
+    return stored?.token ? stored : null;
+  });
+  const [notice, setNotice] = useState(() => {
+    const stored = loadSession();
+    return stored && !stored.token ? EXPIRED_NOTICE : '';
   });
 
   const login = (userData) => {
+    saveSession(userData);
+    setNotice('');
     setUser(userData);
-    localStorage.setItem('duitflow_user', JSON.stringify(userData));
   };
 
-  const logout = () => {
+  const endSession = useCallback((message = '') => {
+    saveSession(null);
+    setNotice(message);
     setUser(null);
-    localStorage.removeItem('duitflow_user');
+  }, []);
+
+  const logout = () => {
+    // The request reads the token before the session is cleared.
+    apiFetch('/logout', { method: 'POST' }).catch(() => {});
+    endSession();
   };
+
+  useEffect(() => {
+    const onExpired = () => endSession(EXPIRED_NOTICE);
+    window.addEventListener('auth:expired', onExpired);
+    return () => window.removeEventListener('auth:expired', onExpired);
+  }, [endSession]);
 
   const updateUserLimit = async (newLimit) => {
     if (!user) return;
     try {
-      const apiBase = import.meta.env.PROD ? '/api' : (import.meta.env.VITE_API_URL || `http://${window.location.hostname}:5000/api`);
-      const response = await fetch(`${apiBase}/users/${user.id}/limit`, {
+      const response = await apiFetch(`/users/${user.id}/limit`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ monthly_limit: newLimit })
+        body: { monthly_limit: newLimit }
       });
       if (response.ok) {
         const updatedUser = { ...user, monthly_limit: parseFloat(newLimit) };
         setUser(updatedUser);
-        localStorage.setItem('duitflow_user', JSON.stringify(updatedUser));
+        saveSession(updatedUser);
       }
     } catch (err) {
       console.error("Failed to update limit", err);
@@ -44,7 +60,7 @@ export const AuthProvider = ({ children }) => {
   };
 
   return (
-    <AuthContext.Provider value={{ user, login, logout, updateUserLimit }}>
+    <AuthContext.Provider value={{ user, notice, login, logout, updateUserLimit }}>
       {children}
     </AuthContext.Provider>
   );

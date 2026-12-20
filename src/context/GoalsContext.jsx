@@ -1,14 +1,12 @@
 import { createContext, useState, useEffect, useContext } from 'react';
 import { AuthContext } from './AuthContext';
+import { apiFetch } from '../utils/api';
 
 export const GoalsContext = createContext();
 
 export const GoalsProvider = ({ children }) => {
   const [goals, setGoals] = useState([]);
   const { user } = useContext(AuthContext);
-
-  const getApiBase = () => import.meta.env.PROD ? '/api' : (import.meta.env.VITE_API_URL || `http://${window.location.hostname}:5000/api`);
-  const getApiUrl = () => `${getApiBase()}/goals`;
 
   useEffect(() => {
     const fetchGoals = async () => {
@@ -17,7 +15,7 @@ export const GoalsProvider = ({ children }) => {
         return;
       }
       try {
-        const response = await fetch(`${getApiUrl()}?user_id=${user.id}`);
+        const response = await apiFetch('/goals');
         if (response.ok) {
           const data = await response.json();
           setGoals(data);
@@ -27,16 +25,17 @@ export const GoalsProvider = ({ children }) => {
       }
     };
     fetchGoals();
+    const events = ['data:reload', 'online'];
+    events.forEach((name) => window.addEventListener(name, fetchGoals));
+    return () => events.forEach((name) => window.removeEventListener(name, fetchGoals));
   }, [user]);
 
   const addGoal = async (newGoal) => {
     if (!user) return;
     try {
-      const goalWithUser = { ...newGoal, user_id: user.id };
-      const response = await fetch(getApiUrl(), {
+      const response = await apiFetch('/goals', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(goalWithUser)
+        body: newGoal
       });
       if (response.ok) {
         const savedGoal = await response.json();
@@ -62,7 +61,7 @@ export const GoalsProvider = ({ children }) => {
         return { ok: false, error: 'Amount must be greater than 0' };
       }
       if (user?.id) {
-        const walletRes = await fetch(`${getApiBase()}/wallets?user_id=${user.id}`);
+        const walletRes = await apiFetch('/wallets');
         if (walletRes.ok) {
           const walletData = await walletRes.json();
           const bca = parseFloat(walletData.bca_balance || 0);
@@ -74,10 +73,9 @@ export const GoalsProvider = ({ children }) => {
         }
       }
 
-      const response = await fetch(`${getApiUrl()}/${goalId}`, {
+      const response = await apiFetch(`/goals/${goalId}`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ add_amount: parsedAmount, user_id: user?.id })
+        body: { add_amount: parsedAmount }
       });
       if (response.ok) {
         const data = await response.json();
@@ -97,7 +95,7 @@ export const GoalsProvider = ({ children }) => {
 
         // Fallback for older backend response that may not deduct wallets yet.
         if (!data.wallet && user?.id) {
-          const walletRes = await fetch(`${getApiBase()}/wallets?user_id=${user.id}`);
+          const walletRes = await apiFetch('/wallets');
           if (walletRes.ok) {
             const walletData = await walletRes.json();
             const bca = parseFloat(walletData.bca_balance || 0);
@@ -113,14 +111,12 @@ export const GoalsProvider = ({ children }) => {
             const nextBca = Math.max(0, bca - bcaDeduction);
             const nextCash = Math.max(0, cash - cashDeduction);
 
-            await fetch(`${getApiBase()}/wallets`, {
+            await apiFetch('/wallets', {
               method: 'PUT',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                user_id: user.id,
+              body: {
                 bca_balance: nextBca,
                 cash_balance: nextCash
-              })
+              }
             });
           }
         }
@@ -139,11 +135,13 @@ export const GoalsProvider = ({ children }) => {
   const deleteGoal = async (goalId) => {
     try {
       if (user?.id) {
-        const response = await fetch(`${getApiUrl()}/${goalId}?user_id=${user.id}`, {
+        const response = await apiFetch(`/goals/${goalId}`, {
           method: 'DELETE',
         });
         if (response.ok) {
           setGoals(prev => prev.filter(g => g.id !== goalId));
+          // Savings go back to the account balance.
+          window.dispatchEvent(new Event('finance:refresh'));
           return { ok: true };
         }
       }

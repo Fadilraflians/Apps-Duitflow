@@ -20,6 +20,11 @@ the target already has data.
 
 `npm run migrate:legacy` imports the old MySQL `database_dump.sql` instead.
 
+## Installing on a phone
+
+The site is a PWA: on Android use Chrome's "Install app", on iPhone use Safari's
+"Add to Home Screen". `public/sw.js` caches the app shell only, never API data.
+
 ## Development
 
 Run `npm install`, then `npm run dev` for the frontend. Start the API with

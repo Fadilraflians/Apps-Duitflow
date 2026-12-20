@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import AuthLayout, { IconField, PasswordField } from '../components/AuthLayout';
 import { Alert, Icon } from '../components/ui';
 import { AuthContext } from '../context/AuthContext';
+import { apiFetch } from '../utils/api';
 
 export default function Login() {
   const [email, setEmail] = useState('');
@@ -10,7 +11,7 @@ export default function Login() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
-  const { login } = useContext(AuthContext);
+  const { login, notice } = useContext(AuthContext);
   const navigate = useNavigate();
 
   const handleLogin = async (e) => {
@@ -19,11 +20,9 @@ export default function Login() {
     setLoading(true);
     setError('');
     try {
-      const apiBase = import.meta.env.PROD ? '/api' : (import.meta.env.VITE_API_URL || `http://${window.location.hostname}:5000/api`);
-      const response = await fetch(`${apiBase}/login`, {
+      const response = await apiFetch('/login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password })
+        body: { email, password }
       });
       const data = await response.json();
 
@@ -46,7 +45,7 @@ export default function Login() {
       footer={<>Belum punya akun? <Link to="/register" className="font-semibold text-gold hover:underline">Daftar gratis</Link></>}
     >
       <form onSubmit={handleLogin} className="space-y-4">
-        {error && <Alert>{error}</Alert>}
+        {error ? <Alert>{error}</Alert> : notice && <Alert tone="warn">{notice}</Alert>}
         <label className="block">
           <span className="label">Email</span>
           <IconField icon="mail" type="email" required autoComplete="email" placeholder="nama@email.com" value={email} onChange={(e) => setEmail(e.target.value)} />

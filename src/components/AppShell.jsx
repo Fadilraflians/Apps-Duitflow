@@ -1,7 +1,9 @@
 import { useContext } from 'react';
 import { Link, NavLink, useNavigate } from 'react-router-dom';
 import { AuthContext } from '../context/AuthContext';
+import { FinanceContext } from '../context/FinanceContext';
 import { useTheme } from '../context/ThemeContext';
+import { useOnline } from '../utils/install';
 import { firstNameOf, initialsOf } from '../utils/format';
 import { Icon, Logo } from './ui';
 
@@ -110,11 +112,14 @@ function BottomNav() {
 
 /**
  * Page frame used by every signed-in screen.
+ * - `alwaysShow` keeps the content visible when the user's data could not be loaded.
  * - `title` shows as the page heading; `back` swaps the avatar for a back button on mobile.
  */
-export default function AppShell({ title, subtitle, back = false, actions, children, wide = false }) {
+export default function AppShell({ title, subtitle, back = false, actions, children, wide = false, alwaysShow = false }) {
   const { user } = useContext(AuthContext);
   const navigate = useNavigate();
+  const online = useOnline();
+  const { loadState } = useContext(FinanceContext);
 
   return (
     <div className="min-h-[100dvh] lg:pl-64">
@@ -141,13 +146,25 @@ export default function AppShell({ title, subtitle, back = false, actions, child
       </header>
 
       <main className={`mx-auto px-4 pb-32 sm:px-6 lg:pb-16 ${wide ? 'max-w-6xl' : 'max-w-4xl'}`}>
+        {!online && (
+          <p role="status" className="mb-4 mt-2 flex items-center gap-2 rounded-2xl border border-warn/25 bg-warn/10 px-4 py-3 text-[13px] font-medium text-warn">
+            <Icon name="cloud_off" className="text-[18px]" />Tidak ada internet. Data terbaru tidak bisa dimuat atau disimpan.
+          </p>
+        )}
         {title && (
           <div className={`mb-6 mt-2 animate-fade-up ${back ? 'hidden lg:block' : ''}`}>
             <h1 className="font-display text-[34px] leading-none tracking-tight text-ink sm:text-[40px]">{title}</h1>
             {subtitle && <p className="mt-2 text-[14px] text-ink-2">{subtitle}</p>}
           </div>
         )}
-        {children}
+        {loadState === 'failed' && !alwaysShow ? (
+          <div className="card flex flex-col items-center px-6 py-14 text-center">
+            <Icon name="cloud_off" className="text-[40px] text-gold" />
+            <p className="mt-4 text-[17px] font-semibold text-ink">Data belum bisa dimuat</p>
+            <p className="mt-1.5 max-w-xs text-[14px] text-ink-2">Data Anda tetap aman. Periksa koneksi internet, lalu coba lagi.</p>
+            <button type="button" onClick={() => window.dispatchEvent(new Event('data:reload'))} className="btn-primary mt-6 px-8">Coba lagi</button>
+          </div>
+        ) : children}
       </main>
 
       <BottomNav />

@@ -1,6 +1,7 @@
 import { useContext, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import AppShell from '../components/AppShell';
+import { InstallBanner } from '../components/InstallApp';
 import { Bars } from '../components/charts';
 import { Alert, Card, EmptyState, Icon, Modal, ProgressBar, QuickAmounts, SectionHeader, TxRow } from '../components/ui';
 import AmountInput, { parseAmount } from '../components/AmountInput';
@@ -66,6 +67,7 @@ export default function HomeDashboard() {
       subtitle={formatDate(new Date(), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}
       wide
     >
+      <InstallBanner />
       <div className="grid gap-5 lg:grid-cols-3">
         <div className="space-y-5 lg:col-span-2">
           {/* Hero balance card */}

@@ -219,7 +219,7 @@ export default function Goals() {
 
       {/* Confirm delete */}
       <Modal open={!!confirmDelete} onClose={() => setConfirmDelete(null)} title="Hapus tujuan?" subtitle={confirmDelete?.title} icon="delete">
-        <p className="text-[14px] text-ink-2">Tujuan ini akan dihapus permanen. Tindakan ini tidak bisa dibatalkan.</p>
+        <p className="text-[14px] text-ink-2">Tujuan ini akan dihapus permanen.{Number(confirmDelete?.saved_amount) > 0 && ' Tabungannya dikembalikan ke saldo akun utama Anda.'}</p>
         <div className="mt-6 grid grid-cols-2 gap-2">
           <button type="button" onClick={() => setConfirmDelete(null)} className="btn-ghost">Batal</button>
           <button type="button" onClick={() => { deleteGoal(confirmDelete.id); setConfirmDelete(null); }} className="btn bg-neg text-white hover:brightness-110">Hapus</button>

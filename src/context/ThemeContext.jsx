@@ -14,6 +14,8 @@ export function ThemeProvider({ children }) {
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
     document.documentElement.style.colorScheme = theme;
+    // Colors the phone's status bar when installed.
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#0a0d0c' : '#f6f4ef');
     try { localStorage.setItem('duitflow-theme', theme); } catch { /* Storage may be disabled. */ }
   }, [theme]);
 

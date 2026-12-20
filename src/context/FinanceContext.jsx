@@ -1,5 +1,6 @@
 import { createContext, useState, useEffect, useContext } from 'react';
 import { AuthContext } from './AuthContext';
+import { apiFetch } from '../utils/api';
 import { localMonthKey } from '../utils/dates';
 
 export const FinanceContext = createContext();
@@ -8,6 +9,8 @@ export const FinanceProvider = ({ children }) => {
   const [transactions, setTransactions] = useState([]);
   const [wallet, setWallet] = useState({ bca_balance: 0, cash_balance: 0 });
   const [accounts, setAccounts] = useState([]);
+  // 'failed' means nothing could be loaded yet, so zeros must not be shown as balances.
+  const [loadState, setLoadState] = useState('loading');
   const { user } = useContext(AuthContext);
 
   const [showBalance, setShowBalanceState] = useState(() => {
@@ -26,7 +29,6 @@ export const FinanceProvider = ({ children }) => {
     } catch {}
   };
 
-  const getApiBase = () => import.meta.env.PROD ? '/api' : (import.meta.env.VITE_API_URL || `http://${window.location.hostname}:5000/api`);
   const normalizeAccountType = (value) => {
     const normalized = String(value || '').trim().toLowerCase();
     if (normalized === 'cash') return 'cash';
@@ -40,12 +42,13 @@ export const FinanceProvider = ({ children }) => {
         setTransactions([]);
         setWallet({ bca_balance: 0, cash_balance: 0 });
         setAccounts([]);
+        setLoadState('loading');
         return;
       }
       try {
         const [txResponse, walletResponse] = await Promise.all([
-          fetch(`${getApiBase()}/transactions?user_id=${user.id}`),
-          fetch(`${getApiBase()}/wallets?user_id=${user.id}`)
+          apiFetch('/transactions'),
+          apiFetch('/wallets')
         ]);
 
         if (txResponse.ok) {
@@ -73,8 +76,11 @@ export const FinanceProvider = ({ children }) => {
             ? walletData.accounts.map((account) => ({ ...account, balance: parseFloat(account.balance || 0) }))
             : []);
         }
+        if (!txResponse.ok || !walletResponse.ok) throw new Error('Server error');
+        setLoadState('ready');
       } catch (err) {
         console.error('Failed to load finance data from DB:', err);
+        setLoadState((state) => (state === 'ready' ? state : 'failed'));
       }
     };
     loadFinanceData();
@@ -82,32 +88,31 @@ export const FinanceProvider = ({ children }) => {
     const handleRefreshFinance = () => {
       loadFinanceData();
     };
-    window.addEventListener('finance:refresh', handleRefreshFinance);
+    const events = ['finance:refresh', 'data:reload', 'online'];
+    events.forEach((name) => window.addEventListener(name, handleRefreshFinance));
     return () => {
-      window.removeEventListener('finance:refresh', handleRefreshFinance);
+      events.forEach((name) => window.removeEventListener(name, handleRefreshFinance));
     };
   }, [user]);
 
   const addTransaction = async (newTx) => {
     if (!user) return { ok: false, error: 'User not found' };
     try {
-      const txWithUser = { ...newTx, user_id: user.id };
-      const response = await fetch(`${getApiBase()}/transactions`, {
+      const response = await apiFetch('/transactions', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(txWithUser)
+        body: newTx
       });
 
       if (response.ok) {
         const savedTx = await response.json();
         savedTx.amount = parseFloat(savedTx.amount);
-        savedTx.account_type = savedTx.account_type || txWithUser.account_type || 'bank';
-        savedTx.account_name = savedTx.account_name || txWithUser.account_name || 'Akun';
+        savedTx.account_type = savedTx.account_type || newTx.account_type || 'bank';
+        savedTx.account_name = savedTx.account_name || newTx.account_name || 'Akun';
         setTransactions((prev) => prev.some((tx) => String(tx.id) === String(savedTx.id))
           ? prev
           : [savedTx, ...prev]);
 
-        const walletResponse = await fetch(`${getApiBase()}/wallets?user_id=${user.id}`);
+        const walletResponse = await apiFetch('/wallets');
         if (walletResponse.ok) {
           const walletData = await walletResponse.json();
           setWallet({
@@ -133,10 +138,9 @@ export const FinanceProvider = ({ children }) => {
   const addAccount = async ({ name, account_type, initial_balance }) => {
     if (!user) return { ok: false, error: 'User not found' };
     try {
-      const response = await fetch(`${getApiBase()}/accounts`, {
+      const response = await apiFetch('/accounts', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ user_id: user.id, name, account_type, initial_balance })
+        body: { name, account_type, initial_balance }
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) return { ok: false, error: data.error || 'Gagal menambah akun' };
@@ -151,10 +155,9 @@ export const FinanceProvider = ({ children }) => {
   const updateWallet = async ({ bca_balance, cash_balance }) => {
     if (!user) return { ok: false, error: 'User not found' };
     try {
-      const response = await fetch(`${getApiBase()}/wallets`, {
+      const response = await apiFetch('/wallets', {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ user_id: user.id, bca_balance, cash_balance })
+        body: { bca_balance, cash_balance }
       });
       if (!response.ok) {
         const errData = await response.json().catch(() => ({}));
@@ -178,10 +181,9 @@ export const FinanceProvider = ({ children }) => {
   const resetFinance = async (password) => {
     if (!user) return { ok: false, error: 'Masuk dulu untuk mereset data.' };
     try {
-      const response = await fetch(`${getApiBase()}/reset`, {
+      const response = await apiFetch('/reset', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ user_id: user.id, password })
+        body: { password }
       });
       if (!response.ok) {
         const data = await response.json().catch(() => ({}));
@@ -220,6 +222,7 @@ export const FinanceProvider = ({ children }) => {
       value={{
         transactions,
         setTransactions,
+        loadState,
         addTransaction,
         currentBalance,
         monthlyIncome,
