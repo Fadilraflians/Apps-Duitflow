@@ -175,6 +175,28 @@ export const FinanceProvider = ({ children }) => {
     }
   };
 
+  const resetFinance = async (password) => {
+    if (!user) return { ok: false, error: 'Masuk dulu untuk mereset data.' };
+    try {
+      const response = await fetch(`${getApiBase()}/reset`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user_id: user.id, password })
+      });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        return { ok: false, error: data.error || 'Data gagal direset. Coba lagi.' };
+      }
+      setTransactions([]);
+      setWallet({ bca_balance: 0, cash_balance: 0 });
+      setAccounts((previous) => previous.map((account) => ({ ...account, balance: 0 })));
+      return { ok: true };
+    } catch (err) {
+      console.error('Failed to reset finance data:', err);
+      return { ok: false, error: 'Tidak dapat terhubung ke server. Periksa koneksimu.' };
+    }
+  };
+
   const walletBalance = accounts.length
     ? accounts.reduce((sum, account) => sum + parseFloat(account.balance || 0), 0)
     : parseFloat(wallet.bca_balance || 0) + parseFloat(wallet.cash_balance || 0);
@@ -206,6 +228,7 @@ export const FinanceProvider = ({ children }) => {
         accounts,
         addAccount,
         updateWallet,
+        resetFinance,
         showBalance,
         setShowBalance
       }}

@@ -11,47 +11,23 @@ app.use(cors());
 app.use(express.json());
 
 const { Pool } = pg;
-const databaseUrl = process.env.DATABASE_URL;
-const defaultAivenHost = 'pg-668154f-duitflow.k.aivencloud.com';
-const hasAivenPassword = Boolean(process.env.DB_PASSWORD);
-const legacyMysqlConfig = hasAivenPassword && /^mysql[-.]/i.test(process.env.DB_HOST || '');
-const dbHost = legacyMysqlConfig
-  ? defaultAivenHost
-  : process.env.DB_HOST || (hasAivenPassword ? defaultAivenHost : '');
-const dbCaCert = process.env.DB_CA_CERT?.replace(/\\n/g, '\n');
-const isRemoteDatabase = databaseUrl
-  ? !['localhost', '127.0.0.1'].includes(new URL(databaseUrl).hostname)
-  : Boolean(dbHost && !['localhost', '127.0.0.1'].includes(dbHost));
-let connectionString = databaseUrl;
-let ssl;
-if (isRemoteDatabase && databaseUrl) {
-  const parsedUrl = new URL(databaseUrl);
-  if (dbCaCert) {
-    parsedUrl.searchParams.delete('sslmode');
-    parsedUrl.searchParams.delete('uselibpqcompat');
-    ssl = { rejectUnauthorized: true, ca: dbCaCert };
-  } else {
-    // Aiven's sslmode=require encrypts traffic; libpq compatibility keeps
-    // node-postgres from interpreting it as certificate verification.
-    parsedUrl.searchParams.set('sslmode', 'require');
-    parsedUrl.searchParams.set('uselibpqcompat', 'true');
-  }
-  connectionString = parsedUrl.toString();
-} else if (isRemoteDatabase) {
-  ssl = { rejectUnauthorized: Boolean(dbCaCert), ...(dbCaCert ? { ca: dbCaCert } : {}) };
-}
+// Vercel's Neon integration sets DATABASE_URL (pooled) automatically.
+const databaseUrl = process.env.DATABASE_URL || process.env.POSTGRES_URL || '';
+const buildConnectionString = (value) => {
+  const url = new URL(value);
+  // Neon uses a publicly trusted certificate, so always verify it.
+  if (!['localhost', '127.0.0.1'].includes(url.hostname)) url.searchParams.set('sslmode', 'verify-full');
+  return url.toString();
+};
 const pool = new Pool({
-  ...(connectionString ? { connectionString } : {
-    host: dbHost || 'localhost',
-    user: legacyMysqlConfig ? 'avnadmin' : process.env.DB_USER || (hasAivenPassword ? 'avnadmin' : 'postgres'),
-    password: process.env.DB_PASSWORD || '',
-    database: legacyMysqlConfig ? 'defaultdb' : process.env.DB_NAME || 'defaultdb',
-    port: Number(legacyMysqlConfig ? 23819 : process.env.DB_PORT || (dbHost.includes('aivencloud') ? 23819 : 5432))
-  }),
-  ...(ssl ? { ssl } : {}),
+  ...(databaseUrl ? { connectionString: buildConnectionString(databaseUrl) } : {}),
   max: Number(process.env.DB_POOL_MAX || 5),
-  connectionTimeoutMillis: 10000
+  // Neon suspends when idle; drop idle connections early and allow for wake-up.
+  idleTimeoutMillis: 10000,
+  connectionTimeoutMillis: 15000
 });
+// Without this handler, an idle connection closed by the server crashes the API.
+pool.on('error', (error) => console.error('Idle database connection closed:', error.message));
 
 // Preserve the existing route code's execute/transaction interface while using
 // PostgreSQL placeholders and RETURNING for generated IDs.
@@ -82,6 +58,9 @@ const getConnection = async () => {
 
 let schemaReady;
 const ensureSchema = () => {
+  if (!databaseUrl) {
+    return Promise.reject(Object.assign(new Error('DATABASE_URL is not set'), { code: 'DATABASE_URL_MISSING' }));
+  }
   if (!schemaReady) {
     schemaReady = (async () => {
       await pool.query(`
@@ -164,10 +143,8 @@ app.use(async (_req, res, next) => {
   catch (error) {
     console.error('Database initialization failed:', error.message);
     res.status(503).json({
-      error: 'Database is unavailable or schema setup failed',
-      diagnostic: error.code || 'DB_INIT_FAILED',
-      config: databaseUrl ? 'DATABASE_URL' : process.env.DB_PASSWORD ? 'DB_PASSWORD' : 'missing',
-      target: databaseUrl ? new URL(databaseUrl).hostname : dbHost || null
+      error: 'Layanan sedang tidak tersedia. Coba lagi sebentar lagi.',
+      diagnostic: error.code || 'DB_INIT_FAILED'
     });
   }
 });
@@ -515,6 +492,36 @@ app.post('/api/transactions', async (req, res) => {
       }
     }
     res.status(500).json({ error: 'Database error' });
+  }
+});
+
+// Deletes every transaction and sets all balances to zero. Accounts, goals and
+// the monthly limit are kept. The password is required because this is permanent.
+app.post('/api/reset', async (req, res) => {
+  let connection;
+  try {
+    const { user_id, password } = req.body;
+    if (!user_id || !password) return res.status(400).json({ error: 'Masukkan kata sandi untuk melanjutkan.' });
+
+    connection = await getConnection();
+    const [users] = await connection.execute('SELECT password FROM users WHERE id = ?', [user_id]);
+    if (!users.length || !(await bcrypt.compare(String(password), users[0].password))) {
+      return res.status(403).json({ error: 'Kata sandi salah.' });
+    }
+
+    await connection.beginTransaction();
+    // Accounts first: this waits for any transaction still being saved.
+    await connection.execute('UPDATE accounts SET balance = 0 WHERE user_id = ?', [user_id]);
+    await connection.execute('UPDATE user_wallets SET bca_balance = 0, cash_balance = 0 WHERE user_id = ?', [user_id]);
+    await connection.execute('DELETE FROM transactions WHERE user_id = ?', [user_id]);
+    await connection.commit();
+    res.json({ success: true });
+  } catch (error) {
+    console.error(error);
+    if (connection) await connection.rollback().catch(() => {});
+    res.status(500).json({ error: 'Data gagal direset. Tidak ada yang berubah.' });
+  } finally {
+    if (connection) await connection.end();
   }
 });
 
