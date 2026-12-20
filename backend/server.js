@@ -167,7 +167,7 @@ const createSession = async (userId) => {
   const token = crypto.randomBytes(32).toString('base64url');
   await pool.query('DELETE FROM sessions WHERE user_id = $1 AND expires_at <= NOW()', [userId]);
   await pool.query(
-    "INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, NOW() + INTERVAL '90 days')",
+    "INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, NOW() + INTERVAL '1 day')",
     [hashToken(token), userId]
   );
   return token;
@@ -179,13 +179,13 @@ const requireAuth = async (req, res, next) => {
   try {
     const token = bearerToken(req);
     const { rows } = token ? await pool.query(
-      `SELECT user_id, expires_at < NOW() + INTERVAL '60 days' AS renew
+      `SELECT user_id, expires_at < NOW() + INTERVAL '12 hours' AS renew
        FROM sessions WHERE token_hash = $1 AND expires_at > NOW()`,
       [hashToken(token)]
     ) : { rows: [] };
     if (!rows.length) return res.status(401).json({ error: 'Sesi berakhir. Silakan masuk lagi.' });
     if (rows[0].renew) {
-      await pool.query("UPDATE sessions SET expires_at = NOW() + INTERVAL '90 days' WHERE token_hash = $1", [hashToken(token)]);
+      await pool.query("UPDATE sessions SET expires_at = NOW() + INTERVAL '1 day' WHERE token_hash = $1", [hashToken(token)]);
     }
     req.userId = rows[0].user_id;
     next();

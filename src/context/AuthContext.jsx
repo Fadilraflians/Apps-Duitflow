@@ -1,22 +1,15 @@
 import { createContext, useCallback, useEffect, useState } from 'react';
-import { apiFetch, loadSession, saveSession } from '../utils/api';
+import { apiFetch, clearHidden, loadSession, markHidden, mustSignInAgain, saveSession } from '../utils/api';
 
 export const AuthContext = createContext();
 
 const EXPIRED_NOTICE = 'Demi keamanan, silakan masuk lagi.';
 
 export const AuthProvider = ({ children }) => {
-  // Read the saved session synchronously so the first render already knows
-  // whether someone is signed in (avoids a flash of the landing page).
-  // Sessions saved before tokens existed must sign in again.
-  const [user, setUser] = useState(() => {
-    const stored = loadSession();
-    return stored?.token ? stored : null;
-  });
-  const [notice, setNotice] = useState(() => {
-    const stored = loadSession();
-    return stored && !stored.token ? EXPIRED_NOTICE : '';
-  });
+  // Read the session synchronously so the first render already knows whether
+  // someone is signed in (avoids a flash of the landing page).
+  const [user, setUser] = useState(() => (mustSignInAgain(true) ? null : loadSession()));
+  const [notice, setNotice] = useState('');
 
   const login = (userData) => {
     saveSession(userData);
@@ -30,17 +23,31 @@ export const AuthProvider = ({ children }) => {
     setUser(null);
   }, []);
 
-  const logout = () => {
+  const logout = useCallback((message) => {
     // The request reads the token before the session is cleared.
     apiFetch('/logout', { method: 'POST' }).catch(() => {});
-    endSession();
-  };
+    endSession(typeof message === 'string' ? message : '');
+  }, [endSession]);
 
   useEffect(() => {
     const onExpired = () => endSession(EXPIRED_NOTICE);
     window.addEventListener('auth:expired', onExpired);
     return () => window.removeEventListener('auth:expired', onExpired);
   }, [endSession]);
+
+  useEffect(() => {
+    const checkReturn = (isPageLoad) => {
+      if (loadSession() && mustSignInAgain(isPageLoad)) logout(EXPIRED_NOTICE);
+      clearHidden();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') markHidden();
+      else checkReturn(false);
+    };
+    checkReturn(true);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [logout]);
 
   const updateUserLimit = async (newLimit) => {
     if (!user) return;
